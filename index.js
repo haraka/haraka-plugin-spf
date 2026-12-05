@@ -1,13 +1,12 @@
-// spf
+import DSN from '@haraka/dsn'
+import * as net_utils from '@haraka/net-utils'
+import * as utils from '@haraka/utils'
 
-const SPF = require('./lib/spf').SPF
-const net_utils = require('haraka-net-utils')
-const DSN = require('haraka-dsn')
-const utils = require('haraka-utils')
+import { SPF } from './lib/spf.js'
 
-exports.SPF = SPF
+export { SPF }
 
-exports.register = function () {
+export function register() {
   // Override logging in SPF module
   SPF.prototype.log_debug = (str) => this.logdebug(str)
 
@@ -17,8 +16,7 @@ exports.register = function () {
   this.register_hook('ehlo', 'helo_spf')
 }
 
-exports.load_spf_ini = function () {
-  this.nu = net_utils // so tests can set public_ip
+export function load_spf_ini() {
   this.SPF = SPF
 
   this.cfg = this.config.get(
@@ -66,7 +64,12 @@ exports.load_spf_ini = function () {
     this.cfg.main.dns_timeout || Math.max(1, this.cfg.lookup_timeout - 1)
 }
 
-exports._configure_spf = function (spf, connection) {
+/** This host's public IP, for relay context=myself. */
+export function get_public_ip() {
+  return net_utils.get_public_ip()
+}
+
+export function _configure_spf(spf, connection) {
   spf.dns_timeout_ms = this.cfg.dns_timeout * 1000
   // RFC 7208 §7.3: %{p} macro expands to a validated PTR name. Reuse
   // the fcrdns plugin's forward-confirmed list if available; fall
@@ -76,7 +79,26 @@ exports._configure_spf = function (spf, connection) {
   return spf
 }
 
-exports.helo_spf = async function (next, connection, helo) {
+/**
+ * Settles with the lookup's value, or with undefined once lookup_timeout passes.
+ * @template T
+ * @param {object} connection
+ * @param {Promise<T>} lookup
+ * @returns {Promise<T | undefined>}
+ */
+export function within_timeout(connection, lookup) {
+  let timer
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => {
+      connection.loginfo(this, 'timeout')
+      resolve(undefined)
+    }, this.cfg.lookup_timeout * 1000)
+    timer.unref()
+  })
+  return Promise.race([lookup, timeout]).finally(() => clearTimeout(timer))
+}
+
+export async function helo_spf(next, connection, helo) {
   // bypass auth'ed or relay'ing hosts
   const skip_reason = this.skip_hosts(connection)
   if (skip_reason) {
@@ -100,44 +122,71 @@ exports.helo_spf = async function (next, connection, helo) {
   const results = connection.results.get(this)
   if (results && results.domain === helo) return next()
 
-  let timeout = false
   const spf = this._configure_spf(new SPF(), connection)
-  const timer = setTimeout(() => {
-    timeout = true
-    connection.loginfo(this, 'timeout')
-    next()
-  }, this.cfg.lookup_timeout * 1000)
-  timer.unref()
-
+  let result
   try {
-    const result = await spf.check_host(connection.remote.ip, helo, null)
-    if (timer) clearTimeout(timer)
-    if (timeout) return
-    const host = connection.hello.host
-    this.log_result(
+    result = await this.within_timeout(
       connection,
-      'helo',
-      host,
-      `postmaster@${host}`,
-      spf.result(result),
+      spf.check_host(connection.remote.ip, helo, null),
     )
-
-    connection.notes.spf_helo = result // used between hooks
-    connection.results.add(this, {
-      scope: 'helo',
-      result: spf.result(result),
-      domain: host,
-      emit: true,
-    })
-    if (spf.result(result) === 'Pass')
-      connection.results.add(this, { pass: host })
   } catch (err) {
     connection.logerror(this, err)
+    return next()
   }
+  if (result === undefined) return next()
+
+  const host = connection.hello.host
+  this.log_result(
+    connection,
+    'helo',
+    host,
+    `postmaster@${host}`,
+    spf.result(result),
+  )
+
+  connection.notes.spf_helo = result // used between hooks
+  connection.results.add(this, {
+    scope: 'helo',
+    result: spf.result(result),
+    domain: host,
+    emit: true,
+  })
+  if (spf.result(result) === 'Pass')
+    connection.results.add(this, { pass: host })
   next()
 }
 
-exports.hook_mail = async function (next, connection, params) {
+/**
+ * Checks the MAIL FROM domain. The client IP is checked first: a relay could be
+ * sending inbound mail from a non-local domain, which could cause an incorrect
+ * SPF Fail if the public IP were checked first. With relay context=myself, a
+ * result other than Pass is checked again against this host's public IP.
+ * @returns {Promise<{ spf: SPF, result: number, ip: string }>}
+ */
+export async function check_mfrom(connection, host, mfrom) {
+  const spf = this._configure_spf(new SPF(), connection)
+  spf.helo = connection.hello?.host
+  const result = await spf.check_host(connection.remote.ip, host, mfrom)
+  const ip = connection.remote.ip
+
+  if (!connection.relaying || this.cfg.relay.context === 'sender') {
+    return { spf, result, ip }
+  }
+
+  if (spf.result(result).toLowerCase() === 'pass') return { spf, result, ip }
+
+  const my_public_ip = await this.get_public_ip()
+  if (!my_public_ip) throw new Error('failed to discover public IP')
+  const public_spf = this._configure_spf(new SPF(), connection)
+  public_spf.helo = spf.helo
+  return {
+    spf: public_spf,
+    result: await public_spf.check_host(my_public_ip, host, mfrom),
+    ip: my_public_ip,
+  }
+}
+
+export async function hook_mail(next, connection, params) {
   const txn = connection?.transaction
   if (!txn) return next()
 
@@ -157,17 +206,16 @@ exports.hook_mail = async function (next, connection, params) {
 
   const mfrom = params[0].address
   const host = params[0].host
-  let spf = this._configure_spf(new SPF(), connection)
-  let auth_result
 
   if (connection.notes?.spf_helo) {
+    const spf = this._configure_spf(new SPF(), connection)
     const h_result = connection.notes.spf_helo
     const h_host = connection.hello?.host
     this.save_to_header(connection, spf, h_result, mfrom, h_host, 'helo')
 
     if (!host) {
       // Use results from HELO if the return-path is null
-      auth_result = spf.result(h_result).toLowerCase()
+      const auth_result = spf.result(h_result).toLowerCase()
       connection.auth_results(
         `spf=${auth_result} smtp.helo=${utils.auth_results_value(h_host)}`,
       )
@@ -186,88 +234,41 @@ exports.hook_mail = async function (next, connection, params) {
 
   if (!host) return next() // null-sender
 
-  let timeout = false
-  const timer = setTimeout(() => {
-    timeout = true
-    connection.loginfo(this, 'timeout')
-    next()
-  }, this.cfg.lookup_timeout * 1000)
-  timer.unref()
-
-  spf.helo = connection.hello?.host
-
-  const ch_cb = (err, result, ip) => {
-    if (timer) clearTimeout(timer)
-    if (timeout) return
-    if (err) {
-      connection.logerror(this, err)
-      return next()
-    }
-
-    this.log_result(
-      connection,
-      'mfrom',
-      host,
-      mfrom,
-      spf.result(result),
-      ip || connection.remote.ip,
-    )
-    this.save_to_header(
-      connection,
-      spf,
-      result,
-      mfrom,
-      host,
-      'mailfrom',
-      ip || connection.remote.ip,
-    )
-
-    auth_result = spf.result(result).toLowerCase()
-    connection.auth_results(
-      `spf=${auth_result} smtp.mailfrom=${utils.auth_results_value(host)}`,
-    )
-
-    txn.notes.spf_mail_result = spf.result(result)
-    txn.notes.spf_mail_record = spf.spf_record
-    txn.results.add(this, {
-      scope: 'mfrom',
-      result: spf.result(result),
-      domain: host,
-      emit: true,
-    })
-    if (spf.result(result) === 'Pass')
-      connection.results.add(this, { pass: host })
-    this.return_results(next, connection, spf, 'mfrom', result, mfrom)
-  }
-
+  let checked
   try {
-    // Always check the client IP first. A relay could be sending inbound mail
-    // from a non-local domain, which could case an incorrect SPF Fail result
-    // if we check the public IP first. Only check the public IP if the
-    // client IP returns a result other than 'Pass'.
-    const result = await spf.check_host(connection.remote.ip, host, mfrom)
-    // typical inbound (!relay)
-    if (!connection.relaying) return ch_cb(null, result)
-
-    // outbound (relaying), context=sender
-    if (this.cfg.relay.context === 'sender') return ch_cb(null, result)
-
-    // outbound (relaying), context=myself
-    const my_public_ip = await net_utils.get_public_ip()
-    const spf_result = result ? spf.result(result).toLowerCase() : undefined
-    if (spf_result && spf_result !== 'pass') {
-      if (!my_public_ip) return ch_cb(new Error('failed to discover public IP'))
-      spf = this._configure_spf(new SPF(), connection)
-      const r = await spf.check_host(my_public_ip, host, mfrom)
-      return ch_cb(null, r, my_public_ip)
-    }
-    ch_cb(null, result, connection.remote.ip)
+    checked = await this.within_timeout(
+      connection,
+      this.check_mfrom(connection, host, mfrom),
+    )
   } catch (err) {
-    ch_cb(err)
+    connection.logerror(this, err)
+    return next()
   }
+  if (checked === undefined) return next()
+
+  const { spf, result, ip } = checked
+  this.log_result(connection, 'mfrom', host, mfrom, spf.result(result), ip)
+  this.save_to_header(connection, spf, result, mfrom, host, 'mailfrom', ip)
+
+  const auth_result = spf.result(result).toLowerCase()
+  connection.auth_results(
+    `spf=${auth_result} smtp.mailfrom=${utils.auth_results_value(host)}`,
+  )
+
+  txn.notes.spf_mail_result = spf.result(result)
+  txn.notes.spf_mail_record = spf.spf_record
+  txn.results.add(this, {
+    scope: 'mfrom',
+    result: spf.result(result),
+    domain: host,
+    emit: true,
+  })
+  if (spf.result(result) === 'Pass')
+    connection.results.add(this, { pass: host })
+  this.return_results(next, connection, spf, 'mfrom', result, mfrom)
 }
 
-exports.log_result = function (connection, scope, host, mfrom, result, ip) {
+export function log_result(connection, scope, host, mfrom, result, ip) {
   const show_ip = ip || connection.remote.ip
   connection.loginfo(
     this,
@@ -275,19 +276,18 @@ exports.log_result = function (connection, scope, host, mfrom, result, ip) {
   )
 }
 
-exports.return_results = function (
-  next,
-  connection,
-  spf,
-  scope,
-  result,
-  sender,
-) {
+export function return_results(next, connection, spf, scope, result, sender) {
   const msgpre = scope === 'helo' ? `sender ${sender}` : `sender <${sender}>`
   const deny = connection.relaying ? 'deny_relay' : 'deny'
   const defer = connection.relaying ? 'defer_relay' : 'defer'
-  const sender_id = scope === 'helo' ? connection.hello_host : sender
-  const openspf_url = `http://www.openspf.org/Why?s=${scope}&id=${sender_id}&ip=${connection.remote.ip}`
+  const sender_id = scope === 'helo' ? connection.hello?.host : sender
+  // openspf.org lapsed; the SPF project serves this page from open-spf.org
+  const why = new URLSearchParams({
+    s: scope,
+    id: sender_id,
+    ip: connection.remote.ip,
+  })
+  const openspf_url = `http://www.open-spf.org/Why/?${why}`
   let text
   switch (result) {
     case spf.SPF_NONE:
@@ -336,7 +336,7 @@ exports.return_results = function (
   }
 }
 
-exports.save_to_header = (connection, spf, result, mfrom, host, id, ip) => {
+export function save_to_header(connection, spf, result, mfrom, host, id, ip) {
   if (!connection?.transaction) return
 
   const des = result === spf.SPF_PASS ? 'designates' : 'does not designate'
@@ -352,7 +352,7 @@ exports.save_to_header = (connection, spf, result, mfrom, host, id, ip) => {
   )
 }
 
-exports.skip_hosts = function (connection) {
+export function skip_hosts(connection) {
   const skip = this?.cfg?.skip
   if (skip) {
     if (skip.relaying && connection.relaying) return 'relay'

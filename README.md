@@ -89,7 +89,7 @@ denying mail from senders whose SPF fails the checks.
 
 ### openspf_text
 
-There's a special setting that would allow the plugin to emit a funny explanation text on SPF DENY, essentially meant to be visible to end-users that receive the bounce. The text is `http://www.openspf.org/Why?s=${scope}&id=${sender_id}&ip=${connection.remote.ip}` and is enabled by:
+There's a special setting that would allow the plugin to emit a funny explanation text on SPF DENY, essentially meant to be visible to end-users that receive the bounce. The text is `http://www.open-spf.org/Why/?s=${scope}&id=${sender_id}&ip=${connection.remote.ip}` and is enabled by:
 
 ```ini
 [deny]

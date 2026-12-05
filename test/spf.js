@@ -1,10 +1,11 @@
-const assert = require('node:assert')
-const { describe, it, before, after, beforeEach } = require('node:test')
+import assert from 'node:assert'
+import { describe, it, before, after, beforeEach } from 'node:test'
 
-const ipaddr = require('ipaddr.js')
-const fixtures = require('haraka-test-fixtures')
+import ipaddr from 'ipaddr.js'
+import * as net_utils from '@haraka/net-utils'
+import * as fixtures from '@haraka/test-fixtures'
 
-const SPF = require('../lib/spf').SPF
+import { SPF } from '../lib/spf.js'
 
 SPF.prototype.log_debug = () => {} // noop, hush debug output
 
@@ -48,15 +49,47 @@ const ZONES = {
     txt: 'v=spf1 a:vd1.example a:vd2.example a:vd3.example -all',
   },
   // vd1/vd2/vd3.example intentionally not defined -> NXDOMAIN
+
+  // RFC 7208 §5.6: `//64` is an IPv6-only prefix length
+  'v6only.example': { txt: 'v=spf1 a//64 -all', aaaa: ['2001:db8::1'] },
+  'v6dom.example': { txt: 'v=spf1 a:v6only.example//64 -all' },
+  'v6mx.example': {
+    txt: 'v=spf1 mx//64 -all',
+    mx: [{ preference: 10, exchange: 'v6only.example' }],
+  },
+  'ten.example': {
+    txt: 'v=spf1 include:i0.example include:i1.example include:i2.example include:i3.example include:i4.example include:i5.example include:i6.example include:i7.example include:i8.example include:i9.example -all',
+  },
+  'i0.example': { txt: 'v=spf1 ip4:9.9.9.9 -all' },
+  'i1.example': { txt: 'v=spf1 ip4:9.9.9.9 -all' },
+  'i2.example': { txt: 'v=spf1 ip4:9.9.9.9 -all' },
+  'i3.example': { txt: 'v=spf1 ip4:9.9.9.9 -all' },
+  'i4.example': { txt: 'v=spf1 ip4:9.9.9.9 -all' },
+  'i5.example': { txt: 'v=spf1 ip4:9.9.9.9 -all' },
+  'i6.example': { txt: 'v=spf1 ip4:9.9.9.9 -all' },
+  'i7.example': { txt: 'v=spf1 ip4:9.9.9.9 -all' },
+  'i8.example': { txt: 'v=spf1 ip4:9.9.9.9 -all' },
+  'i9.example': { txt: 'v=spf1 ip4:9.9.9.9 -all' },
+  'redirnone.example': { txt: 'v=spf1 redirect=nospf.example' },
+  'nospf.example': { a: ['192.0.2.9'] },
+  'bigcidr.example': { txt: 'v=spf1 a/33 -all', a: ['192.0.2.9'] },
+  'bareip4.example': { txt: 'v=spf1 ip4 -all' },
+  'bareptr.example': { txt: 'v=spf1 ptr -all' },
+  // a sender-controlled macro must not supply the CIDR length
+  'macro.example': { txt: 'v=spf1 a:%{l} -all' },
+  'evil.example': { a: ['192.0.2.66'] },
+  'ip4dual.example': { txt: 'v=spf1 ip4:192.0.2.1//64 -all' },
+  'ip6dual.example': { txt: 'v=spf1 ip6:2001:db8::1//64 -all' },
+  'ip4fam.example': { txt: 'v=spf1 ip4:2001:db8::1 -all' },
+  'inccidr.example': { txt: 'v=spf1 include:i0.example/24 -all' },
 }
 
 let dns, restore, spfInst
 
 before(async () => {
   dns = await fixtures.dns.start(ZONES)
-  // mech_mx() resolves MX via haraka-net-utils, which uses its own shared
-  // resolver -- point that at the fake server too.
-  restore = dns.patch(require('haraka-net-utils/lib/dns_config'))
+  // mech_mx() resolves MX via net-utils' own shared resolver: point that at the fake server too
+  restore = dns.patch(net_utils)
 })
 
 after(async () => {
@@ -283,4 +316,61 @@ describe('SPF', () => {
     const rc = await spfInst.mech_ptr('+', null)
     assert.equal(rc, spfInst.SPF_PASS)
   })
+})
+
+describe('RFC 7208 conformance', () => {
+  const check = async (ip, domain) =>
+    spfInst.result(await spfInst.check_host(ip, domain))
+
+  it('a//64 matches an IPv6 client in the /64', async () => {
+    assert.equal(await check('2001:db8::5', 'v6only.example'), 'Pass')
+  })
+
+  it('a:domain//64 matches an IPv6 client in the /64', async () => {
+    assert.equal(await check('2001:db8::5', 'v6dom.example'), 'Pass')
+  })
+
+  it('mx//64 matches an IPv6 client in the /64', async () => {
+    assert.equal(await check('2001:db8::5', 'v6mx.example'), 'Pass')
+  })
+
+  it('allows exactly 10 DNS lookups', async () => {
+    assert.equal(await check('1.2.3.4', 'ten.example'), 'Fail')
+  })
+
+  it('a redirect to a domain without SPF is a PermError', async () => {
+    assert.equal(await check('1.2.3.4', 'redirnone.example'), 'PermError')
+  })
+
+  it('an IPv4 prefix length over 32 is a PermError', async () => {
+    assert.equal(await check('192.0.2.9', 'bigcidr.example'), 'PermError')
+  })
+
+  it('ip4 without an address is a PermError', async () => {
+    assert.equal(await check('1.2.3.4', 'bareip4.example'), 'PermError')
+  })
+
+  it('a bare ptr is valid', async () => {
+    assert.equal(await check('1.2.3.4', 'bareptr.example'), 'Fail')
+  })
+
+  it('a local-part cannot supply a CIDR length', async () => {
+    const rc = await spfInst.check_host(
+      '1.2.3.4',
+      'macro.example',
+      'evil.example/0@macro.example',
+    )
+    assert.equal(spfInst.result(rc), 'Fail')
+  })
+
+  for (const [domain, ip] of [
+    ['ip4dual.example', '1.2.3.4'],
+    ['ip6dual.example', '2001:db8::5'],
+    ['ip4fam.example', '1.2.3.4'],
+    ['inccidr.example', '1.2.3.4'],
+  ]) {
+    it(`${domain}: a malformed term is a PermError`, async () => {
+      assert.equal(await check(ip, domain), 'PermError')
+    })
+  }
 })

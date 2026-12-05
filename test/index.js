@@ -1,13 +1,11 @@
-// node.js built-in modules
-const assert = require('node:assert')
-const { describe, it, beforeEach } = require('node:test')
+import assert from 'node:assert'
+import { describe, it, beforeEach } from 'node:test'
 
-// npm modules
-const { Address } = require('@haraka/email-address')
-const constants = require('haraka-constants')
-const { makeConnection, makePlugin } = require('haraka-test-fixtures')
+import { Address } from '@haraka/email-address'
+import * as constants from '@haraka/constants'
+import { makeConnection, makePlugin } from '@haraka/test-fixtures'
 
-const SPF = require('../lib/spf').SPF
+import { SPF } from '../lib/spf.js'
 const spf = new SPF()
 
 let plugin
@@ -422,7 +420,7 @@ describe('hook_mail', { timeout: 5000 }, () => {
     })
     connection.set('remote.is_private', true)
     connection.set('hello.host', 'www.tnpi.net')
-    plugin.nu.public_ip = '66.128.51.165'
+    plugin.get_public_ip = async () => '66.128.51.165'
     plugin.hook_mail(
       function next(rc) {
         assert.equal(undefined, rc)
@@ -477,5 +475,60 @@ describe('Authentication-Results', () => {
     connection.notes.spf_helo = spf.SPF_NONE
     await run_hook_mail(new Address('<>'))
     assert.deepEqual(fragments, ['spf=none smtp.helo="x;dkim=pass;dmarc=pass"'])
+  })
+})
+
+describe('lookup failures', () => {
+  it('helo_spf calls next once when the lookup throws', async () => {
+    plugin.cfg.lookup_timeout = 0.05
+    plugin._configure_spf = (spf) => {
+      spf.check_host = async () => {
+        throw new Error('boom')
+      }
+      return spf
+    }
+    connection = makeConnection({ ip: '207.85.1.1' })
+    let calls = 0
+    await plugin.helo_spf(() => calls++, connection, 'mail.example.com')
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    assert.equal(calls, 1)
+  })
+
+  it('hook_mail calls next once when the lookup times out', async () => {
+    plugin.cfg.lookup_timeout = 0.05
+    plugin._configure_spf = (spf) => {
+      spf.check_host = () => new Promise(() => {})
+      return spf
+    }
+    connection = makeConnection({ withTxn: true, ip: '207.85.1.1' })
+    let calls = 0
+    await plugin.hook_mail(() => calls++, connection, [
+      new Address('<test@example.com>'),
+    ])
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    assert.equal(calls, 1)
+  })
+})
+
+describe('return_results, helo scope', () => {
+  it('names the HELO host in the explanation URL', (t, done) => {
+    plugin.cfg.deny.helo_fail = true
+    plugin.cfg.deny.openspf_text = true
+    connection.set('hello.host', 'mail.example.com')
+    plugin.return_results(
+      (rc, msg) => {
+        assert.equal(rc, DENY)
+        assert.ok(
+          msg.reply.includes('open-spf.org/Why/?s=helo&id=mail.example.com'),
+          msg.reply,
+        )
+        done()
+      },
+      connection,
+      spf,
+      'helo',
+      spf.SPF_FAIL,
+      '<> via mail.example.com',
+    )
   })
 })

@@ -4,6 +4,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Unreleased
 
+### [2.0.0] - 2026-12-05
+
+- change: convert to ESM, require Node 24+
+- change: exports map; no deep imports
+- feat: .d.ts generated from JSDoc
+- dep: use the @haraka/* libraries
+- fix: accept an IPv6-only CIDR (a//64)
+- fix: mx//64 used the wrong IPv6 prefix
+- fix: allow exactly 10 DNS lookups
+- fix: split CIDR off before expanding macros
+- fix: redirect to no SPF record is a PermError
+- fix: reject a CIDR length over 32 or 128
+- fix: reject a CIDR length where none is allowed
+- fix: ip4, ip6, include, exists need a target
+- fix: one next() when a HELO lookup throws
+- fix: explanation URL names the HELO host
+- fix: explanation URL moves to open-spf.org
+
 ### [1.3.1] - 2026-11-22
 
 - doc: link spamassassin and karma to their repos (#44)
@@ -153,3 +171,4 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 [1.2.11]: https://github.com/haraka/haraka-plugin-spf/releases/tag/v1.2.11
 [1.3.0]: https://github.com/haraka/haraka-plugin-spf/releases/tag/v1.3.0
 [1.3.1]: https://github.com/haraka/haraka-plugin-spf/releases/tag/v1.3.1
+[2.0.0]: https://github.com/haraka/haraka-plugin-spf/releases/tag/v2.0.0
