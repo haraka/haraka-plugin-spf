@@ -1,2 +1,3 @@
 import haraka from '@haraka/eslint-config'
-export default [...haraka]
+
+export default [...haraka, { files: ['bin/spf'] }]
