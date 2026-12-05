@@ -78,6 +78,10 @@ const ZONES = {
   // a sender-controlled macro must not supply the CIDR length
   'macro.example': { txt: 'v=spf1 a:%{l} -all' },
   'evil.example': { a: ['192.0.2.66'] },
+  'ip4dual.example': { txt: 'v=spf1 ip4:192.0.2.1//64 -all' },
+  'ip6dual.example': { txt: 'v=spf1 ip6:2001:db8::1//64 -all' },
+  'ip4fam.example': { txt: 'v=spf1 ip4:2001:db8::1 -all' },
+  'inccidr.example': { txt: 'v=spf1 include:i0.example/24 -all' },
 }
 
 let dns, restore, spfInst
@@ -358,4 +362,15 @@ describe('RFC 7208 conformance', () => {
     )
     assert.equal(spfInst.result(rc), 'Fail')
   })
+
+  for (const [domain, ip] of [
+    ['ip4dual.example', '1.2.3.4'],
+    ['ip6dual.example', '2001:db8::5'],
+    ['ip4fam.example', '1.2.3.4'],
+    ['inccidr.example', '1.2.3.4'],
+  ]) {
+    it(`${domain}: a malformed term is a PermError`, async () => {
+      assert.equal(await check(ip, domain), 'PermError')
+    })
+  }
 })

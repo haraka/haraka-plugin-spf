@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - fix: split CIDR off before expanding macros
 - fix: redirect to no SPF record is a PermError
 - fix: reject a CIDR length over 32 or 128
+- fix: reject a CIDR length where none is allowed
 - fix: ip4, ip6, include, exists need a target
 - fix: one next() when a HELO lookup throws
 - fix: explanation URL names the HELO host
