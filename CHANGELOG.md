@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - fix: accept an IPv6-only CIDR (a//64)
 - fix: mx//64 used the wrong IPv6 prefix
 - fix: allow exactly 10 DNS lookups
+- fix: split CIDR off before expanding macros
 - fix: redirect to no SPF record is a PermError
 - fix: reject a CIDR length over 32 or 128
 - fix: ip4, ip6, include, exists need a target

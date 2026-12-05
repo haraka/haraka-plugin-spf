@@ -75,6 +75,9 @@ const ZONES = {
   'bigcidr.example': { txt: 'v=spf1 a/33 -all', a: ['192.0.2.9'] },
   'bareip4.example': { txt: 'v=spf1 ip4 -all' },
   'bareptr.example': { txt: 'v=spf1 ptr -all' },
+  // a sender-controlled macro must not supply the CIDR length
+  'macro.example': { txt: 'v=spf1 a:%{l} -all' },
+  'evil.example': { a: ['192.0.2.66'] },
 }
 
 let dns, restore, spfInst
@@ -345,5 +348,14 @@ describe('RFC 7208 conformance', () => {
 
   it('a bare ptr is valid', async () => {
     assert.equal(await check('1.2.3.4', 'bareptr.example'), 'Fail')
+  })
+
+  it('a local-part cannot supply a CIDR length', async () => {
+    const rc = await spfInst.check_host(
+      '1.2.3.4',
+      'macro.example',
+      'evil.example/0@macro.example',
+    )
+    assert.equal(spfInst.result(rc), 'Fail')
   })
 })
