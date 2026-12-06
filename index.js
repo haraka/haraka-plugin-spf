@@ -263,8 +263,7 @@ export async function hook_mail(next, connection, params) {
     domain: host,
     emit: true,
   })
-  if (spf.result(result) === 'Pass')
-    connection.results.add(this, { pass: host })
+  if (spf.result(result) === 'Pass') txn.results.add(this, { pass: host })
   this.return_results(next, connection, spf, 'mfrom', result, mfrom)
 }
 
