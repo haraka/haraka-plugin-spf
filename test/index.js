@@ -478,6 +478,29 @@ describe('Authentication-Results', () => {
   })
 })
 
+describe('pass results', () => {
+  beforeEach(() => {
+    const configure = plugin._configure_spf.bind(plugin)
+    plugin._configure_spf = (spf, conn) => {
+      spf.resolver = { resolveTxt: async () => [['v=spf1 +all']] }
+      return configure(spf, conn)
+    }
+    connection = makeConnection({ withTxn: true, ip: '207.85.1.1' })
+  })
+
+  it('records a MAIL FROM pass on the transaction', async () => {
+    await new Promise((resolve) =>
+      plugin.hook_mail(resolve, connection, [
+        new Address('<test@example.com>'),
+      ]),
+    )
+    assert.deepEqual(connection.transaction.results.get('spf').pass, [
+      'example.com',
+    ])
+    assert.equal(connection.results.get('spf')?.pass, undefined)
+  })
+})
+
 describe('lookup failures', () => {
   it('helo_spf calls next once when the lookup throws', async () => {
     plugin.cfg.lookup_timeout = 0.05

@@ -1,6 +1,6 @@
 {
   "name": "haraka-plugin-spf",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Sender Policy Framework (SPF) plugin for Haraka",
   "main": "./index.js",
   "files": [

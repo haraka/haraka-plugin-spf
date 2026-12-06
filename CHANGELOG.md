@@ -4,6 +4,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Unreleased
 
+### [2.0.1] - 2026-12-06
+
+- fix: record a MAIL FROM pass on the txn
+
 ### [2.0.0] - 2026-12-05
 
 - change: convert to ESM, require Node 24+
@@ -172,3 +176,4 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 [1.3.0]: https://github.com/haraka/haraka-plugin-spf/releases/tag/v1.3.0
 [1.3.1]: https://github.com/haraka/haraka-plugin-spf/releases/tag/v1.3.1
 [2.0.0]: https://github.com/haraka/haraka-plugin-spf/releases/tag/v2.0.0
+[2.0.1]: https://github.com/haraka/haraka-plugin-spf/releases/tag/v2.0.1
